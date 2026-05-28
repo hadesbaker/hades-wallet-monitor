@@ -1,3 +1,7 @@
 /target
 /data/
+/logs/
 .env
+config.toml
+.claude/settings.local.json
+/analysis/output/

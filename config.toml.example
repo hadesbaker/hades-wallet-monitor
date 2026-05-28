@@ -1,0 +1,50 @@
+# hades-wallet-monitor — example configuration.
+#
+# Copy to `config.toml` and edit. `config.toml` is gitignored.
+# Secrets (RPC URL, PumpPortal API key, Discord webhook) live in `.env`.
+
+# Root directory for all JSONL output. Created at startup if missing.
+data_dir = "data"
+
+# Wallets to monitor. Add one [[wallets]] block per address.
+#   address: base58 Solana pubkey (validated at startup).
+#   label:   short, filesystem-safe tag used in logs and as the directory
+#            name under data/wallets/. Must be unique within the file.
+[[wallets]]
+address = "REPLACE_WITH_BASE58_PUBKEY"
+label = "alpha1"
+
+# [[wallets]]
+# address = "REPLACE_WITH_BASE58_PUBKEY"
+# label = "alpha2"
+
+# Reactive per-(wallet, mint) price tracker. When a watched wallet first
+# touches a mint, the bot starts polling that mint's PumpSwap pool (or BC
+# reserves pre-graduation) and persists ticks to data/price_ticks/<mint>.jsonl.
+[monitor]
+# How often the tracker reads pool/BC reserves. 500-1000ms is the sweet spot.
+price_poll_interval_ms = 1000
+# Per-call deadline for one getMultipleAccounts vault read. 1500-2000ms safe.
+pumpswap_read_timeout_ms = 2000
+# Keep polling this many seconds AFTER the wallet's position closes (token
+# balance returns to ~0). Captures the immediate post-exit price action.
+tracker_exit_grace_secs = 600   # 10 min
+# Absolute hard cap on one tracker's lifetime. Bounds worst-case RPC cost.
+tracker_hard_cap_secs = 7200    # 2 h
+# Max concurrent trackers across all wallets. Trade events above this cap
+# are still recorded — only the price context is skipped. 0 disables the cap.
+max_concurrent_trackers = 30
+
+# Historical trade backfill applied on startup. Walks getSignaturesForAddress
+# back `days` days per wallet, filters to pump program touches, and persists
+# parsed events. Idempotent — already-recorded signatures are skipped.
+[backfill]
+enabled = true
+days = 30
+# Safety bound. 0 = no cap (use `days` only).
+max_sigs_per_wallet = 0
+
+[discord]
+# Master switch. With `enabled = false`, no webhook calls are made even if
+# MONITOR_DISCORD_WEBHOOK_URL is set in .env.
+enabled = true
