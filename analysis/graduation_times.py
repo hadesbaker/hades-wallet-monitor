@@ -111,9 +111,19 @@ def collect_mints(wallets_dir: Path) -> Counter:
     return counts
 
 
-def find_graduation(mint: str, max_pages: int = 30) -> dict:
+def find_graduation(
+    mint: str,
+    max_pages: int = 30,
+    resume_before: str | None = None,
+    prior_walked: int = 0,
+) -> dict:
     """Find graduation info for one mint. Returns a dict with either the
-    expected fields or an `error` key. Heavy work — many RPC calls."""
+    expected fields or an `error` key. Heavy work — many RPC calls.
+
+    If `resume_before` is set, continue an earlier walk from that signature
+    instead of starting at the pool's newest sig. Used to resume capped
+    entries across runs without re-paying for sigs already walked.
+    `prior_walked` is added to the cumulative `n_sigs_walked` returned."""
     pool = discover_pool(mint)
     if pool is None:
         return {"error": "no PumpSwap pool found"}
@@ -121,13 +131,15 @@ def find_graduation(mint: str, max_pages: int = 30) -> dict:
     # Walk the pool's signature history newest→oldest until we hit a short
     # page (= end of history). The last sig of that short page is the pool's
     # earliest signature = the create_pool tx.
-    earliest_sig = None
+    earliest_sig = resume_before
     earliest_slot = 0
     earliest_block_time = 0
     sigs_walked = 0
     capped = True
     pages = 0
-    for page in get_signatures_paged(pool["pool_id"], max_pages=max_pages):
+    for page in get_signatures_paged(
+        pool["pool_id"], before=resume_before, max_pages=max_pages
+    ):
         sigs_walked += len(page)
         pages += 1
         last = page[-1]
@@ -141,7 +153,9 @@ def find_graduation(mint: str, max_pages: int = 30) -> dict:
         return {"error": "pool has no signatures"}
 
     # Verify with a direct getTransaction in case the page's blockTime was null.
-    if earliest_block_time == 0:
+    # Only meaningful when the walk completed — when capped, `earliest_sig`
+    # is still mid-history and its block_time is NOT the graduation time.
+    if not capped and earliest_block_time == 0:
         tx = get_transaction(earliest_sig)
         if tx and tx.get("blockTime"):
             earliest_block_time = tx["blockTime"]
@@ -151,9 +165,11 @@ def find_graduation(mint: str, max_pages: int = 30) -> dict:
         "base_vault": pool["base_vault"],
         "quote_vault": pool["quote_vault"],
         "graduation_signature": earliest_sig,
-        "graduation_time_unix": earliest_block_time,
-        "graduation_slot": earliest_slot,
-        "n_sigs_walked": sigs_walked,
+        # Only meaningful when capped is false. Capped entries are partial:
+        # downstream code MUST check `capped` before trusting this value.
+        "graduation_time_unix": earliest_block_time if not capped else None,
+        "graduation_slot": earliest_slot if not capped else None,
+        "n_sigs_walked": sigs_walked + prior_walked,
         "n_pages": pages,
         "capped": capped,
     }
@@ -207,7 +223,14 @@ def main() -> int:
         # Most-traded first so the high-value lookups land before --limit cuts off.
         sorted_mints = counts.most_common()
         if not args.force:
-            sorted_mints = [(m, c) for m, c in sorted_mints if m not in cache]
+            # Skip mints we've already resolved cleanly. Re-process mints
+            # whose prior walk was capped — they need another chunk of pages
+            # to reach the create_pool tx.
+            sorted_mints = [
+                (m, c)
+                for m, c in sorted_mints
+                if m not in cache or cache[m].get("capped") is True
+            ]
         if args.limit > 0:
             sorted_mints = sorted_mints[: args.limit]
         targets = sorted_mints
@@ -223,25 +246,43 @@ def main() -> int:
     try:
         for mint, n_trades in targets:
             elapsed = time.time() - started
+            # Resume context: if this mint was capped on a prior run, walk
+            # from where we left off instead of starting at the pool's tip.
+            cached = cache.get(mint)
+            resume_before = None
+            prior_walked = 0
+            if cached and cached.get("capped") is True:
+                resume_before = cached.get("graduation_signature")
+                prior_walked = cached.get("n_sigs_walked") or 0
             print(
                 f"[{processed+1}/{len(targets)}] {mint}  ({n_trades} trades)  "
-                f"elapsed={elapsed:.1f}s",
+                f"elapsed={elapsed:.1f}s"
+                f"{f' (resume @ {prior_walked} sigs walked)' if resume_before else ''}",
                 flush=True,
             )
             try:
-                info = find_graduation(mint, max_pages=args.max_pages)
+                info = find_graduation(
+                    mint,
+                    max_pages=args.max_pages,
+                    resume_before=resume_before,
+                    prior_walked=prior_walked,
+                )
             except Exception as e:
                 info = {"error": str(e)}
             cache[mint] = info
             processed += 1
             if "error" in info:
                 print(f"        error: {info['error']}")
+            elif info.get("capped"):
+                print(
+                    f"        pool={info['pool_id']}  "
+                    f"walked={info['n_sigs_walked']} sigs (CAPPED — re-run to continue)"
+                )
             else:
                 grad_ts = info["graduation_time_unix"]
                 print(
                     f"        pool={info['pool_id']}  "
                     f"grad={grad_ts}  walked={info['n_sigs_walked']} sigs"
-                    f"{' (capped)' if info['capped'] else ''}"
                 )
             if processed - last_flush >= args.flush_every:
                 save_cache(out_dir, cache)

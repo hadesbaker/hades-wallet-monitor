@@ -162,14 +162,18 @@ def reconstruct_pre_entry(
 
 
 def pick_entries(positions: list[dict]) -> list[dict]:
-    """Filter to closed-and-not-left-open positions with at least one buy,
-    sorted by net_pnl_pct descending so the highest-edge entries land first
-    when --limit caps the run."""
+    """Filter to closed-and-not-left-open PumpSwap-venue positions with at
+    least one buy, sorted by net_pnl_pct descending so the highest-edge
+    entries land first when --limit caps the run.
+
+    BC-only positions are excluded: there's no PumpSwap pool to walk back
+    from, so reconstruction would just produce `no pool found` skips."""
     closed = [
         p
         for p in positions
         if not p.get("is_open")
         and not p.get("left_open")
+        and p.get("venue") == "pump_swap"
         and (p.get("n_buys") or 0) >= 1
         and p.get("trade_signatures")
     ]
