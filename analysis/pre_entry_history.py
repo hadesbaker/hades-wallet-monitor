@@ -161,14 +161,12 @@ def reconstruct_pre_entry(
     return ticks
 
 
-def pick_entries(positions: list[dict]) -> list[dict]:
+def _eligible(positions: list[dict]) -> list[dict]:
     """Filter to closed-and-not-left-open PumpSwap-venue positions with at
-    least one buy, sorted by net_pnl_pct descending so the highest-edge
-    entries land first when --limit caps the run.
-
-    BC-only positions are excluded: there's no PumpSwap pool to walk back
-    from, so reconstruction would just produce `no pool found` skips."""
-    closed = [
+    least one buy. BC-only positions are excluded: there's no PumpSwap pool
+    to walk back from, so reconstruction would just produce `no pool found`
+    skips."""
+    return [
         p
         for p in positions
         if not p.get("is_open")
@@ -177,8 +175,50 @@ def pick_entries(positions: list[dict]) -> list[dict]:
         and (p.get("n_buys") or 0) >= 1
         and p.get("trade_signatures")
     ]
+
+
+def pick_entries(positions: list[dict]) -> list[dict]:
+    """Top-PnL strategy (default). Highest-edge entries first."""
+    closed = _eligible(positions)
     closed.sort(key=lambda p: (p.get("net_pnl_pct") or 0), reverse=True)
     return closed
+
+
+def pick_entries_stratified(
+    positions: list[dict],
+    per_bucket: int,
+    n_buckets: int = 5,
+) -> list[dict]:
+    """Stratified strategy: sample `per_bucket` positions from each of
+    `n_buckets` PnL quantile buckets, so the reconstructed set spans the
+    PnL distribution (winners ↔ losers) rather than only the top tail.
+
+    Required for testing whether dip_buy / young_pool feature signatures
+    discriminate winners from losers, vs. merely describing winners."""
+    closed = _eligible(positions)
+    if not closed:
+        return []
+    closed.sort(key=lambda p: (p.get("net_pnl_pct") or 0))
+
+    n = len(closed)
+    out: list[dict] = []
+    for b in range(n_buckets):
+        lo = (b * n) // n_buckets
+        hi = ((b + 1) * n) // n_buckets
+        bucket = closed[lo:hi]
+        if not bucket:
+            continue
+        # Even spacing within the bucket avoids picking only the extreme
+        # tail of each bucket, which would just be quintile boundaries.
+        if len(bucket) <= per_bucket:
+            out.extend(bucket)
+        else:
+            step = len(bucket) / per_bucket
+            for i in range(per_bucket):
+                idx = int(i * step + step / 2)
+                if idx < len(bucket):
+                    out.append(bucket[idx])
+    return out
 
 
 def main() -> int:
@@ -218,6 +258,21 @@ def main() -> int:
         help="Process only this entry signature (must exist in positions.jsonl).",
     )
     ap.add_argument(
+        "--strategy",
+        choices=("top", "stratified"),
+        default="top",
+        help="Candidate-picking strategy. `top` = by net_pnl_pct desc (default). "
+        "`stratified` = sample from PnL quantile buckets to span winners↔losers; "
+        "use with --per-bucket.",
+    )
+    ap.add_argument(
+        "--per-bucket",
+        type=int,
+        default=10,
+        help="With --strategy stratified: positions sampled per PnL quintile "
+        "(5 buckets fixed). 10 per bucket = 50 total. Default 10.",
+    )
+    ap.add_argument(
         "--force",
         action="store_true",
         help="Re-process even entries already in _index.json.",
@@ -241,11 +296,18 @@ def main() -> int:
 
     grad_cache = load_graduation_cache(out_dir)
 
-    candidates = pick_entries(positions)
-    print(
-        f"loaded {len(positions)} positions, {len(candidates)} closed_full "
-        f"candidates eligible for pre-entry reconstruction"
-    )
+    if args.strategy == "stratified":
+        candidates = pick_entries_stratified(positions, args.per_bucket)
+        print(
+            f"loaded {len(positions)} positions, {len(candidates)} stratified "
+            f"candidates ({args.per_bucket}/bucket × 5 buckets)"
+        )
+    else:
+        candidates = pick_entries(positions)
+        print(
+            f"loaded {len(positions)} positions, {len(candidates)} closed_full "
+            f"candidates eligible for pre-entry reconstruction"
+        )
 
     if args.signature:
         candidates = [
