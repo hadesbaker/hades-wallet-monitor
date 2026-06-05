@@ -28,7 +28,10 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "hades wallet monitor — log pump.fun/PumpSwap trades for a watchlist")]
+#[command(
+    version,
+    about = "hades wallet monitor — log pump.fun/PumpSwap trades for a watchlist"
+)]
 struct Args {
     /// Path to config TOML.
     #[arg(long, default_value = "config.toml")]
@@ -178,10 +181,7 @@ async fn handle_trade(
     let signature = match Signature::from_str(&raw.signature) {
         Ok(s) => s,
         Err(e) => {
-            warn!(
-                "trade {}: invalid signature ({e}); skipping",
-                raw.signature
-            );
+            warn!("trade {}: invalid signature ({e}); skipping", raw.signature);
             return;
         }
     };
@@ -211,13 +211,9 @@ async fn handle_trade(
     };
 
     let first_touch = !persistence.has_seen_mint(&label, &raw.mint);
-    let Some(event) = parse::build_trade_event(
-        &raw,
-        &label,
-        enrichment.as_ref(),
-        first_touch,
-        captured_at,
-    ) else {
+    let Some(event) =
+        parse::build_trade_event(&raw, &label, enrichment.as_ref(), first_touch, captured_at)
+    else {
         warn!(
             "trade {}: could not build TradeEvent (unknown venue or txType?); skipping",
             raw.signature
@@ -257,6 +253,10 @@ async fn handle_trade(
         event.signature,
         prio_fee,
         tip,
-        if event.first_touch { " [first_touch]" } else { "" }
+        if event.first_touch {
+            " [first_touch]"
+        } else {
+            ""
+        }
     );
 }
